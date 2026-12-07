@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# File cadangan & output prediksi (dibuat ulang saat training)
+main.backup.py
+prediksi_btc_7_hari.csv
+
+# Notebook checkpoint
+.ipynb_checkpoints/
+
+# Frontend: pakai npm (package-lock.json), bukan bun
+web/bitcoin-predictor-main/bun.lockb
