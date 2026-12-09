@@ -33,6 +33,16 @@ FORECAST_DAYS = 7
 # "Price" = harga penutupan (Close) di Yahoo Finance.
 FEATURES = ["Close", "Open", "High", "Low"]
 TARGET_INDEX = 0  # posisi "Close" di FEATURES
+HISTORY_DAYS = 30  # jumlah hari harga asli yang dikirim ke grafik
+
+# Hasil evaluasi model pada 20% data uji terakhir (1.110 hari, Nov 2022 - Nov 2025).
+# Ganti angka ini kalau model dilatih ulang.
+MODEL_METRICS = {
+    "accuracy": 91.3,   # persen (100 - MAPE)
+    "mape": 8.67,       # persen
+    "mae": 6300.0,      # USD, rata-rata meleset per hari
+    "test_days": 1110,
+}
 
 
 # LOAD MODEL (BOLEH GAGAL)
@@ -54,14 +64,28 @@ class PredictionItem(BaseModel):
     date: str
     price: float
 
+class ModelMetrics(BaseModel):
+    accuracy: float
+    mape: float
+    mae: float
+    test_days: int
+
 class PredictResponse(BaseModel):
     success: bool
     predictions: List[PredictionItem]
+    history: List[PredictionItem]   # harga penutupan asli beberapa hari terakhir
+    last_data_date: str             # tanggal data terakhir yang dipakai model
+    data_source: str                # "yahoo" atau "csv"
+    metrics: ModelMetrics
 
 
 # HELPER: Ambil data BTC 4 fitur (Close, Open, High, Low)
-def get_price_data() -> np.ndarray:
-    """Coba Yahoo Finance dulu; kalau gagal (tidak ada internet), pakai CSV lokal."""
+def get_price_data():
+    """Coba Yahoo Finance dulu; kalau gagal (tidak ada internet), pakai CSV lokal.
+
+    Mengembalikan (values, dates, source):
+    values = array (n, 4), dates = list tanggal, source = "yahoo" / "csv".
+    """
     try:
         end = datetime.today()
         start = end - timedelta(days=400)
@@ -71,14 +95,24 @@ def get_price_data() -> np.ndarray:
         # yfinance versi baru memberi kolom bertingkat ("Close", "BTC-USD")
         if getattr(df.columns, "nlevels", 1) > 1:
             df.columns = df.columns.get_level_values(0)
-        return df[FEATURES].dropna().values.astype(float)
+        df = df[FEATURES].dropna()
+        dates = [d.date() for d in df.index]
+        return df.values.astype(float), dates, "yahoo"
     except Exception as e:
         print("[WARN] Yahoo Finance gagal, pakai CSV lokal:", e)
-        return load_training_csv().values.astype(float)
+        df = load_training_csv()
+        dates = [d.date() for d in df["Date"]]
+        return df[CSV_COLS].values.astype(float), dates, "csv"
+
+
+CSV_COLS = ["Price", "Open", "High", "Low"]
 
 
 def load_training_csv():
-    """Baca Bitcoin_full_auto.csv dengan pembersihan yang sama seperti training."""
+    """Baca Bitcoin_full_auto.csv dengan pembersihan yang sama seperti training.
+
+    Mengembalikan DataFrame berisi kolom Date + Price, Open, High, Low.
+    """
     import pandas as pd
     df = pd.read_csv(CSV_PATH)
     cols = ["Price", "Open", "High", "Low"]
@@ -89,7 +123,7 @@ def load_training_csv():
         )
     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
     df = df.dropna(subset=["Date"] + cols).sort_values("Date")
-    return df[cols]
+    return df[["Date"] + cols]
 
 
 def build_training_scaler() -> MinMaxScaler:
@@ -101,34 +135,28 @@ def build_training_scaler() -> MinMaxScaler:
     dengan yang dipelajari model dan hasil prediksinya melenceng.
     """
     scaler = MinMaxScaler()
-    scaler.fit(load_training_csv().values.astype(float))
+    scaler.fit(load_training_csv()[CSV_COLS].values.astype(float))
     return scaler
 
 
 SCALER = build_training_scaler()
 
 
-def get_last_window():
-    data = get_price_data()
-
-    if len(data) < LOOKBACK:
-        raise RuntimeError("Data historis tidak mencukupi untuk LOOKBACK.")
-
-    # Pakai scaler hasil training (transform saja, JANGAN fit ulang)
-    scaled = SCALER.transform(data)
-
-    last_window = scaled[-LOOKBACK:]  # (LOOKBACK, 4)
-    return last_window, SCALER
-
-
 # HELPER: Prediksi harga ke depan
-def predict_next_days(epi: float) -> List[PredictionItem]:
+def predict_next_days(epi: float):
+    """Mengembalikan (predictions, history, last_data_date, source)."""
     if model is None:
         # Jangan kirim angka acak seolah-olah hasil model: kembalikan error
         # supaya frontend tahu prediksi tidak tersedia.
         raise RuntimeError("Model LSTM gagal dimuat, prediksi tidak tersedia.")
 
-    window, scaler = get_last_window()
+    data, data_dates, source = get_price_data()
+    if len(data) < LOOKBACK:
+        raise RuntimeError("Data historis tidak mencukupi untuk LOOKBACK.")
+
+    # Pakai scaler hasil training (transform saja, JANGAN fit ulang)
+    scaler = SCALER
+    window = scaler.transform(data)[-LOOKBACK:]  # (LOOKBACK, 4)
     n_features = window.shape[1]
     curr = window.copy()
     preds_scaled = []
@@ -147,21 +175,35 @@ def predict_next_days(epi: float) -> List[PredictionItem]:
     dummy[:, TARGET_INDEX] = preds_scaled
     preds = scaler.inverse_transform(dummy)[:, TARGET_INDEX]
 
-    today = date.today()
-    dates = [today + timedelta(days=i + 1) for i in range(FORECAST_DAYS)]
+    # Prediksi dimulai sehari setelah data terakhir (bukan "hari ini"),
+    # supaya tanggalnya jujur kalau server memakai CSV lama.
+    last_date = data_dates[-1]
+    dates = [last_date + timedelta(days=i + 1) for i in range(FORECAST_DAYS)]
 
-    return [
+    predictions = [
         PredictionItem(date=d.isoformat(), price=float(p))
         for d, p in zip(dates, preds)
     ]
+    history = [
+        PredictionItem(date=d.isoformat(), price=float(row[TARGET_INDEX]))
+        for d, row in zip(data_dates[-HISTORY_DAYS:], data[-HISTORY_DAYS:])
+    ]
+    return predictions, history, last_date.isoformat(), source
 
 
 # ENDPOINT API
 @app.post("/api/predict-bitcoin", response_model=PredictResponse)
 def predict(request: PredictRequest):
     try:
-        preds = predict_next_days(request.epi)
-        return PredictResponse(success=True, predictions=preds)
+        preds, history, last_date, source = predict_next_days(request.epi)
+        return PredictResponse(
+            success=True,
+            predictions=preds,
+            history=history,
+            last_data_date=last_date,
+            data_source=source,
+            metrics=ModelMetrics(**MODEL_METRICS),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

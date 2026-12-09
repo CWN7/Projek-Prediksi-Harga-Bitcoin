@@ -4,20 +4,37 @@ import { EPIInput } from "@/components/EPIInput";
 import { PredictionChart } from "@/components/PredictionChart";
 import { PredictionTable } from "@/components/PredictionTable";
 import { useToast } from "@/hooks/use-toast";
-import { AlertCircle, TrendingUp, Calendar, DollarSign } from "lucide-react";
+import { AlertCircle, TrendingUp, Calendar, DollarSign, Database, Target, Bitcoin } from "lucide-react";
+import { format, parseISO } from "date-fns";
+import { id } from "date-fns/locale";
 
 interface Prediction {
   date: string;
   price: number;
 }
 
+interface ModelMetrics {
+  accuracy: number;
+  mape: number;
+  mae: number;
+  test_days: number;
+}
+
 interface ApiResponse {
   success: boolean;
   predictions: Prediction[];
+  history: Prediction[];
+  last_data_date: string;
+  data_source: "yahoo" | "csv";
+  metrics: ModelMetrics;
 }
 
 const Index = () => {
   const [predictions, setPredictions] = useState<Prediction[] | null>(null);
+  const [history, setHistory] = useState<Prediction[]>([]);
+  const [lastDataDate, setLastDataDate] = useState<string | null>(null);
+  const [dataSource, setDataSource] = useState<"yahoo" | "csv" | null>(null);
+  const [metrics, setMetrics] = useState<ModelMetrics | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [currentEPI, setCurrentEPI] = useState<number | null>(null);
   const { toast } = useToast();
@@ -48,6 +65,10 @@ const Index = () => {
       }
 
       setPredictions(data.predictions);
+      setHistory(data.history ?? []);
+      setLastDataDate(data.last_data_date ?? null);
+      setDataSource(data.data_source ?? null);
+      setMetrics(data.metrics ?? null);
 
       toast({
         title: "Prediksi Berhasil",
@@ -73,6 +94,14 @@ const Index = () => {
   const priceChange = predictions
     ? predictions[predictions.length - 1].price - predictions[0].price
     : 0;
+
+  const lastActualPrice = history.length ? history[history.length - 1].price : null;
+
+  // Data dianggap lama kalau tanggal terakhirnya lebih dari 3 hari yang lalu
+  const daysOld = lastDataDate
+    ? Math.floor((Date.now() - parseISO(lastDataDate).getTime()) / 86_400_000)
+    : 0;
+  const isStale = dataSource === "csv" || daysOld > 3;
 
   return (
     <div className="min-h-screen bg-background bg-grid">
@@ -113,8 +142,54 @@ const Index = () => {
               className="space-y-8 animate-fade-up"
               style={{ animationDelay: "200ms" }}
             >
+              {/* Info sumber data (nomor 2) */}
+              <div
+                className={`flex items-start gap-3 p-4 rounded-xl border ${
+                  isStale
+                    ? "bg-amber-500/10 border-amber-500/30"
+                    : "bg-secondary/50 border-border/30"
+                }`}
+              >
+                <Database
+                  className={`w-5 h-5 flex-shrink-0 mt-0.5 ${
+                    isStale ? "text-amber-400" : "text-primary"
+                  }`}
+                />
+                <p className="text-sm text-muted-foreground">
+                  <strong className="text-foreground">Data terakhir:</strong>{" "}
+                  {lastDataDate
+                    ? format(parseISO(lastDataDate), "dd MMMM yyyy", { locale: id })
+                    : "-"}{" "}
+                  ({dataSource === "yahoo" ? "Yahoo Finance" : "file CSV lokal"})
+                  {isStale && (
+                    <>
+                      {" "}
+                      — data ini sudah {daysOld} hari yang lalu, jadi prediksi dimulai
+                      dari tanggal tersebut, bukan dari hari ini.
+                      {dataSource === "csv" &&
+                        " Server gagal mengambil data terbaru (cek koneksi internet)."}
+                    </>
+                  )}
+                </p>
+              </div>
+
               {/* Stats Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="glass-card p-5 flex items-center gap-4">
+                  <div className="p-3 rounded-xl bg-primary/10">
+                    <Bitcoin className="w-6 h-6 text-primary" />
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">Harga Terakhir (Asli)</p>
+                    <p className="text-xl font-display font-semibold text-foreground">
+                      {lastActualPrice !== null
+                        ? `$${lastActualPrice.toLocaleString("en-US", {
+                            maximumFractionDigits: 0,
+                          })}`
+                        : "-"}
+                    </p>
+                  </div>
+                </div>
                 <div className="glass-card p-5 flex items-center gap-4">
                   <div className="p-3 rounded-xl bg-primary/10">
                     <DollarSign className="w-6 h-6 text-primary" />
@@ -169,8 +244,53 @@ const Index = () => {
                   <div className="w-1.5 h-6 bg-primary rounded-full" />
                   Grafik Prediksi Harga Bitcoin
                 </h2>
-                <PredictionChart data={predictions} />
+                <PredictionChart
+                  data={predictions}
+                  history={history}
+                  mae={metrics?.mae ?? 0}
+                />
               </section>
+
+              {/* Akurasi model (nomor 4) */}
+              {metrics && (
+                <section className="glass-card p-6 md:p-8">
+                  <h2 className="text-xl md:text-2xl font-display font-semibold mb-6 flex items-center gap-3">
+                    <Target className="w-6 h-6 text-primary" />
+                    Seberapa Akurat Model Ini?
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+                    <div className="p-4 rounded-xl bg-secondary/50 text-center">
+                      <p className="text-3xl font-display font-bold text-primary">
+                        {metrics.accuracy.toLocaleString("id-ID")}%
+                      </p>
+                      <p className="text-sm text-muted-foreground mt-1">Akurasi</p>
+                    </div>
+                    <div className="p-4 rounded-xl bg-secondary/50 text-center">
+                      <p className="text-3xl font-display font-bold text-foreground">
+                        {metrics.mape.toLocaleString("id-ID")}%
+                      </p>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        MAPE (rata-rata meleset dalam persen)
+                      </p>
+                    </div>
+                    <div className="p-4 rounded-xl bg-secondary/50 text-center">
+                      <p className="text-3xl font-display font-bold text-foreground">
+                        ±${metrics.mae.toLocaleString("en-US", { maximumFractionDigits: 0 })}
+                      </p>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        Rata-rata meleset per hari
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Diuji pada {metrics.test_days.toLocaleString("id-ID")} hari data
+                    terakhir yang tidak pernah dilihat model saat training. Area kuning
+                    tipis di grafik menunjukkan kisaran ±$
+                    {metrics.mae.toLocaleString("en-US", { maximumFractionDigits: 0 })}{" "}
+                    di sekitar garis prediksi.
+                  </p>
+                </section>
+              )}
 
               {/* Table Section */}
               <section>
